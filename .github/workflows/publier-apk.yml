@@ -1,0 +1,48 @@
+# Publie l'APK public décrit dans release.json (build EAS, profil « public »).
+# Se lance seulement quand release.json change sur la branche principale.
+# Rien n'est publié si le paquet, le versionCode ou la signature ne correspondent pas.
+name: Publier l'APK
+
+on:
+  push:
+    branches: [main]
+    paths: [release.json]
+
+permissions:
+  contents: write
+
+concurrency: publier-apk
+
+jobs:
+  publier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Télécharger, contrôler, publier
+        run: |
+          set -euo pipefail
+          lire() { jq -er ".$1" release.json; }
+          TAG=$(lire tag); TITLE=$(lire title); CODE=$(lire versionCode); URL=$(lire apkUrl)
+          lire notes > notes.md
+          case "$URL" in https://expo.dev/artifacts/eas/*.apk) ;; *) echo "URL refusée"; exit 1;; esac
+
+          mkdir nouveau ancien
+          curl -fsSL --retry 3 -o nouveau/rezky.apk "$URL"
+          gh release download --pattern rezky.apk --dir ancien
+
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          BADGING=$("$BT/aapt2" dump badging nouveau/rezky.apk | head -1)
+          echo "$BADGING"
+          grep -q "name='com.rezky.app' versionCode='$CODE'" <<< "$BADGING"
+
+          empreinte() { "$BT/apksigner" verify --print-certs "$1" | grep -m1 'certificate SHA-256'; }
+          NEUF=$(empreinte nouveau/rezky.apk); VIEUX=$(empreinte ancien/rezky.apk)
+          echo "nouveau : $NEUF"; echo "ancien : $VIEUX"
+          test -n "$NEUF"; test "$NEUF" = "$VIEUX"
+
+          sha256sum nouveau/rezky.apk
+          gh release create "$TAG" nouveau/rezky.apk --title "$TITLE" --notes-file notes.md --latest
